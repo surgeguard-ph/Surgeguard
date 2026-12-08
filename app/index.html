@@ -63,6 +63,10 @@ input,select{width:100%;min-height:44px;font:inherit;color:var(--text);backgroun
 .actions{display:flex;gap:10px;margin-top:18px}.actions button{flex:1}
 .primary{background:var(--text);color:var(--bg);border-color:var(--text);font-weight:600}
 .note{font-size:12px;color:var(--mut);margin-top:10px;line-height:1.4}
+textarea{width:100%;min-height:92px;font:13px/1.4 system-ui,sans-serif;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px}
+details{margin-top:14px}summary{cursor:pointer;color:var(--mut);font-size:13px;min-height:32px}
+.msg{min-height:18px;margin-top:10px;font-size:13px;color:var(--bad)}
+.link{border:0;min-height:36px;padding:0;color:var(--mut);font-size:13px;text-decoration:underline;flex:0 0 auto}
 @media(prefers-reduced-motion:reduce){.sw::after{transition:none}}
 </style>
 </head>
@@ -89,127 +93,167 @@ input,select{width:100%;min-height:44px;font:inherit;color:var(--text);backgroun
 
 <dialog id="dlg">
   <h2>Connection</h2>
-  <label for="token">Blynk auth token</label>
-  <input id="token" autocomplete="off" autocapitalize="off" spellcheck="false">
-  <label for="server">Blynk server</label>
-  <select id="server">
-    <option>blynk.cloud</option><option>sgp1.blynk.cloud</option><option>blr1.blynk.cloud</option>
-    <option>fra1.blynk.cloud</option><option>lon1.blynk.cloud</option><option>ny3.blynk.cloud</option>
-  </select>
-  <label>Virtual pins (match your Blynk datastreams)</label>
-  <div class="grid" id="pinGrid"></div>
+  <label for="fbcfg">Firebase web config (paste from Project settings)</label>
+  <textarea id="fbcfg" spellcheck="false" autocapitalize="off" placeholder='apiKey: "...", databaseURL: "...", projectId: "..."'></textarea>
+  <label for="email">Email</label>
+  <input id="email" type="email" autocomplete="username" autocapitalize="off">
+  <label for="pass">Password</label>
+  <input id="pass" type="password" autocomplete="current-password">
   <div class="grid">
     <div><label for="vlow">Low volt limit</label><input id="vlow" type="number" inputmode="numeric"></div>
     <div><label for="vhigh">High volt limit</label><input id="vhigh" type="number" inputmode="numeric"></div>
   </div>
-  <p class="note">Settings stay on this phone only. Nothing is stored in the repository.</p>
-  <div class="actions"><button id="cancel">Cancel</button><button class="primary" id="save">Save</button></div>
+  <details><summary>Database paths (advanced)</summary><div id="pathGrid"></div></details>
+  <p class="msg" id="msg" role="alert"></p>
+  <p class="note">Settings stay on this phone only. Your password is never saved.</p>
+  <div class="actions"><button id="cancel">Cancel</button><button class="primary" id="save">Save and sign in</button></div>
+  <div class="actions"><button class="link" id="signout">Sign out</button></div>
 </dialog>
 
-<script>
+<script type="module">
+import {initializeApp,deleteApp} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,signOut} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import {getDatabase,ref,onValue,set} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
+
 const $=s=>document.querySelector(s);
-const DEF={token:'',server:'blynk.cloud',vlow:200,vhigh:250,
-  pins:{o1:'V0',o2:'V1',o3:'V2',volt:'V3',amp:'V4',watt:'V5',d1:'V6',d2:'V7',d3:'V8'}};
-const LABELS={o1:'Outlet 1',o2:'Outlet 2',o3:'Outlet 3',volt:'Voltage',amp:'Current',watt:'Power',d1:'Delay 1',d2:'Delay 2',d3:'Delay 3'};
-let cfg=loadCfg(), st={on:[0,0,0],delay:[10,20,30]}, lock=[0,0,0], dLock=[0,0,0], timers=[];
+const B='seqguard/';
+const DEF={fb:null,vlow:200,vhigh:250,paths:{
+  c1:B+'control/outlet1',c2:B+'control/outlet2',c3:B+'control/outlet3',
+  s1:B+'status/outlet1',s2:B+'status/outlet2',s3:B+'status/outlet3',
+  volt:B+'status/voltage',amp:B+'status/current',watt:B+'status/power',seen:B+'status/lastSeen',
+  d1:B+'settings/delay1',d2:B+'settings/delay2',d3:B+'settings/delay3'}};
+const LABEL={c1:'Outlet 1 command',c2:'Outlet 2 command',c3:'Outlet 3 command',s1:'Outlet 1 state',s2:'Outlet 2 state',s3:'Outlet 3 state',
+  volt:'Voltage',amp:'Current',watt:'Power',seen:'Last seen',d1:'Delay 1',d2:'Delay 2',d3:'Delay 3'};
 
-function loadCfg(){try{const s=JSON.parse(localStorage.getItem('seqguard')||'{}');return{...DEF,...s,pins:{...DEF.pins,...s.pins}}}catch(e){return JSON.parse(JSON.stringify(DEF))}}
-function saveCfg(){try{localStorage.setItem('seqguard',JSON.stringify(cfg))}catch(e){}}
+let cfg=loadCfg(),app=null,db=null,auth=null,user=null,conn=false,denied=false;
+let offs=[],subs=[],val={},delay=[10,20,30],dLock=[0,0,0],timers=[];
 
-async function api(path,qs){
-  const r=await fetch(`https://${cfg.server}/external/api/${path}?token=${encodeURIComponent(cfg.token)}${qs?'&'+qs:''}`);
-  const t=await r.text(); if(!r.ok) throw new Error(t||('HTTP '+r.status)); return t;
+function loadCfg(){try{const s=JSON.parse(localStorage.getItem('seqguard2')||'{}');return{...DEF,...s,paths:{...DEF.paths,...s.paths}}}catch(e){return JSON.parse(JSON.stringify(DEF))}}
+function saveCfg(){try{localStorage.setItem('seqguard2',JSON.stringify(cfg))}catch(e){}}
+function parseFb(t){const o={};for(const m of t.matchAll(/["']?([A-Za-z]+)["']?\s*:\s*["']([^"']+)["']/g))o[m[1]]=m[2];return o}
+
+const n=v=>(v==null||v===''||isNaN(v))?null:Number(v);
+const bit=v=>(v===true||v==='true'||Number(v)===1)?1:0;
+function setStatus(c,t){$('#status').className='pill '+c;$('#statusText').textContent=t}
+
+function isOnline(){let s=Number(val.seen);if(!s)return false;if(s>1e12)s/=1000;return Date.now()/1000-s<20}
+function status(){
+  if(!cfg.fb)return setStatus('','Not set up');
+  if(!user)return setStatus('','Sign in needed');
+  if(denied)return setStatus('err','No permission');
+  if(!conn)return setStatus('err','No connection');
+  if(!cfg.paths.seen)return setStatus('ok','Connected');
+  const o=isOnline();setStatus(o?'ok':'err',o?'Device online':'Device offline');
 }
-const pin=k=>cfg.pins[k];
-const setPin=(k,v)=>api('update',`${pin(k)}=${encodeURIComponent(v)}`);
 
-function setStatus(cls,txt){const s=$('#status');s.className='pill '+cls;$('#statusText').textContent=txt}
-
-async function poll(){
-  if(!cfg.token){setStatus('','Not set up');return}
-  try{
-    const keys=Object.keys(cfg.pins);
-    const [raw,hw]=await Promise.all([
-      api('get',keys.map(k=>pin(k)).join('&')),
-      api('isHardwareConnected')
-    ]);
-    const j=JSON.parse(raw), val={}; for(const k in j) val[k.toLowerCase()]=j[k];
-    const g=k=>val[pin(k).toLowerCase()];
-    const now=Date.now();
-    [0,1,2].forEach(i=>{
-      if(now>lock[i]) st.on[i]=Number(g('o'+(i+1)))?1:0;
-      if(now>dLock[i]&&g('d'+(i+1))!=null&&g('d'+(i+1))!=='') st.delay[i]=Number(g('d'+(i+1)));
-    });
-    st.v=num(g('volt'));st.a=num(g('amp'));st.w=num(g('watt'));
-    const online=hw.trim()==='true';
-    setStatus(online?'ok':'err',online?'Device online':'Device offline');
-  }catch(e){setStatus('err',/token/i.test(e.message)?'Invalid token':'No connection')}
-  render();
+function unlisten(){subs.forEach(f=>f());subs=[]}
+function listen(){
+  unlisten();denied=false;
+  subs.push(onValue(ref(db,'.info/connected'),s=>{conn=!!s.val();render()}));
+  for(const k in cfg.paths){const p=cfg.paths[k];if(!p)continue;
+    subs.push(onValue(ref(db,p),s=>{val[k]=s.val();render()},()=>{denied=true;render()}));}
 }
-const num=v=>(v==null||v===''||isNaN(v))?null:Number(v);
+async function stop(){
+  offs.forEach(f=>f());offs=[];unlisten();
+  if(app){try{await deleteApp(app)}catch(e){}}
+  app=db=auth=user=null;val={};conn=false;denied=false;
+}
+async function start(){
+  await stop();
+  if(!cfg.fb){render();return}
+  try{app=initializeApp(cfg.fb);auth=getAuth(app);db=getDatabase(app)}
+  catch(e){setStatus('err','Bad Firebase config');return}
+  offs.push(onAuthStateChanged(auth,u=>{
+    user=u;
+    if(u)listen();else{unlisten();if(!dlg.open)openSettings()}
+    render();
+  }));
+}
 
+function outlet(i){
+  const d=bit(val['c'+i]);
+  const a=cfg.paths['s'+i]&&val['s'+i]!=null?bit(val['s'+i]):d;
+  return{d,a};
+}
 function render(){
-  const f=(v,d)=>v==null?'--':v.toFixed(d);
-  $('#vV').textContent=f(st.v,0);$('#vA').textContent=f(st.a,2);$('#vW').textContent=f(st.w,0);
-  const bad=st.v!=null&&st.v>20&&(st.v<cfg.vlow||st.v>cfg.vhigh);
+  const f=(v,x)=>v==null?'--':v.toFixed(x);
+  const V=n(val.volt),A=n(val.amp),W=n(val.watt);
+  $('#vV').textContent=f(V,0);$('#vA').textContent=f(A,2);$('#vW').textContent=f(W,0);
+  const bad=V!=null&&V>20&&(V<cfg.vlow||V>cfg.vhigh);
   $('#cV').className=bad?'warn':'';
   const b=$('#banner');b.className='banner'+(bad?' show':'');
-  b.textContent=bad?`Voltage ${f(st.v,0)} V is outside ${cfg.vlow}–${cfg.vhigh} V. The device should disconnect the outlets.`:'';
+  b.textContent=bad?`Voltage ${f(V,0)} V is outside ${cfg.vlow}–${cfg.vhigh} V. The device should disconnect the outlets.`:'';
   const ol=$('#outlets');
   if(!ol.children.length){
-    [0,1,2].forEach(i=>{
+    [1,2,3].forEach(i=>{
       const li=document.createElement('li');
-      li.innerHTML=`<div class="num">${i+1}</div><div><div class="name">Outlet ${i+1}</div><div class="sub"></div></div>
-      <button class="sw" role="switch" aria-label="Outlet ${i+1}"></button>
+      li.innerHTML=`<div class="num">${i}</div><div><div class="name">Outlet ${i}</div><div class="sub"></div></div>
+      <button class="sw" role="switch" aria-label="Outlet ${i}"></button>
       <div class="delay"><span>Power-on delay</span><button aria-label="Decrease delay">−</button><output></output><button aria-label="Increase delay">+</button></div>`;
       const [sw,minus,plus]=li.querySelectorAll('button');
-      sw.onclick=()=>toggle(i);
-      minus.onclick=()=>bump(i,-5);plus.onclick=()=>bump(i,5);
+      sw.onclick=()=>toggle(i);minus.onclick=()=>bump(i,-5);plus.onclick=()=>bump(i,5);
       ol.appendChild(li);
     });
   }
-  [...ol.children].forEach((li,i)=>{
-    li.className=st.on[i]?'on':'';
-    li.querySelector('.sw').setAttribute('aria-checked',!!st.on[i]);
-    li.querySelector('.sub').textContent=st.on[i]?'On':'Off';
-    li.querySelector('output').textContent=st.delay[i]+' s';
+  [...ol.children].forEach((li,x)=>{
+    const i=x+1,{d,a}=outlet(i),busy=d!==a;
+    const dv=n(val['d'+i]);if(Date.now()>dLock[x]&&dv!=null)delay[x]=dv;
+    li.className=busy?'busy':(a?'on':'');
+    li.querySelector('.sw').setAttribute('aria-checked',!!a);
+    li.querySelector('.sub').textContent=busy?(d?'Switching on…':'Switching off…'):(a?'On':'Off');
+    li.querySelector('output').textContent=delay[x]+' s';
   });
+  status();
 }
 
-async function toggle(i){
-  const nv=st.on[i]?0:1; st.on[i]=nv; lock[i]=Date.now()+4000; render();
-  try{await setPin('o'+(i+1),nv)}catch(e){st.on[i]=nv?0:1;lock[i]=0;setStatus('err','Command failed');render()}
+function put(path,v){
+  if(!db||!path)return Promise.reject();
+  return set(ref(db,path),v).catch(e=>{setStatus('err','Command failed');throw e});
 }
-async function allOff(){
-  for(let i=0;i<3;i++){st.on[i]=0;lock[i]=Date.now()+4000}render();
-  try{await Promise.all([0,1,2].map(i=>setPin('o'+(i+1),0)))}catch(e){setStatus('err','Command failed')}
-}
+function toggle(i){put(cfg.paths['c'+i],outlet(i).a?0:1).catch(()=>{})}
+function allOff(){[1,2,3].forEach(i=>put(cfg.paths['c'+i],0).catch(()=>{}))}
 function bump(i,d){
-  st.delay[i]=Math.max(0,Math.min(300,st.delay[i]+d)); dLock[i]=Date.now()+5000; render();
-  clearTimeout(timers[i]);
-  timers[i]=setTimeout(()=>setPin('d'+(i+1),st.delay[i]).catch(()=>setStatus('err','Command failed')),600);
+  const x=i-1;delay[x]=Math.max(0,Math.min(300,delay[x]+d));dLock[x]=Date.now()+5000;render();
+  clearTimeout(timers[x]);timers[x]=setTimeout(()=>put(cfg.paths['d'+i],delay[x]).catch(()=>{}),600);
 }
 
 /* settings */
 const dlg=$('#dlg');
 function openSettings(){
-  $('#token').value=cfg.token;$('#server').value=cfg.server;$('#vlow').value=cfg.vlow;$('#vhigh').value=cfg.vhigh;
-  $('#pinGrid').innerHTML=Object.keys(cfg.pins).map(k=>`<div><label for="p_${k}">${LABELS[k]}</label><input id="p_${k}" value="${cfg.pins[k]}" autocapitalize="characters"></div>`).join('');
-  dlg.showModal();
+  $('#fbcfg').value=cfg.fb?Object.entries(cfg.fb).map(([k,v])=>`${k}: "${v}"`).join(',\n'):'';
+  $('#email').value=user?user.email:'';$('#pass').value='';$('#msg').textContent='';
+  $('#vlow').value=cfg.vlow;$('#vhigh').value=cfg.vhigh;
+  $('#pathGrid').innerHTML=Object.keys(cfg.paths).map(k=>`<label for="p_${k}">${LABEL[k]}</label><input id="p_${k}" value="${cfg.paths[k]}" autocapitalize="off" spellcheck="false">`).join('');
+  $('#signout').style.display=user?'':'none';
+  if(!dlg.open)dlg.showModal();
 }
+const authMsg=e=>({'auth/invalid-credential':'Email or password is wrong.','auth/invalid-email':'That email address is not valid.','auth/operation-not-allowed':'Turn on Email/Password in Firebase Authentication.','auth/network-request-failed':'No internet connection.','auth/too-many-requests':'Too many attempts. Wait a few minutes.'}[e.code]||'Sign-in failed: '+(e.code||e.message));
 $('#gear').onclick=openSettings;$('#cancel').onclick=()=>dlg.close();
-$('#save').onclick=()=>{
-  cfg.token=$('#token').value.trim();cfg.server=$('#server').value;
+$('#signout').onclick=async()=>{if(auth)await signOut(auth);dlg.close()};
+$('#save').onclick=async()=>{
+  const m=$('#msg');m.textContent='';
+  const t=$('#fbcfg').value.trim();
+  if(t){
+    const fb=parseFb(t);
+    if(!fb.databaseURL&&fb.projectId)fb.databaseURL=`https://${fb.projectId}-default-rtdb.firebaseio.com`;
+    if(!fb.apiKey||!fb.databaseURL){m.textContent='The config needs apiKey and databaseURL (or projectId).';return}
+    cfg.fb=fb;
+  }
+  if(!cfg.fb){m.textContent='Paste your Firebase web config first.';return}
   cfg.vlow=Number($('#vlow').value)||DEF.vlow;cfg.vhigh=Number($('#vhigh').value)||DEF.vhigh;
-  Object.keys(cfg.pins).forEach(k=>{cfg.pins[k]=($('#p_'+k).value.trim().toUpperCase())||DEF.pins[k]});
-  saveCfg();dlg.close();poll();
+  Object.keys(cfg.paths).forEach(k=>{cfg.paths[k]=$('#p_'+k).value.trim().replace(/^\/+|\/+$/g,'')});
+  saveCfg();
+  const em=$('#email').value.trim(),pw=$('#pass').value;
+  await start();
+  if(!auth){m.textContent='The Firebase config is not valid.';return}
+  if(em&&pw){try{await signInWithEmailAndPassword(auth,em,pw)}catch(e){m.textContent=authMsg(e);return}}
+  $('#pass').value='';dlg.close();
 };
 $('#alloff').onclick=allOff;
 
-render();poll();setInterval(poll,3000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});
-if(!cfg.token) openSettings();
-if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+render();start();setInterval(render,2000);
+if(!cfg.fb)openSettings();
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
 </body>
 </html>
