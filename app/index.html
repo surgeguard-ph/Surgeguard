@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101418">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>SeqGuard</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#101418;--panel:#181e24;--line:#2a333b;--text:#e8edf1;--mut:#8b98a5;--on:#4fd1a5;--wait:#f5b83d;--bad:#ff6b5e;
+font-family:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color-scheme:dark}
+*{box-sizing:border-box;margin:0}
+html,body{background:var(--bg);color:var(--text);min-height:100%}
+body{padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);font-variant-numeric:tabular-nums}
+main{max-width:480px;margin:0 auto;padding:16px 16px 40px}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:20px}
+h1{font-size:20px;font-weight:600;letter-spacing:-.01em}
+.row{display:flex;align-items:center;gap:10px}
+.pill{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--mut);border:1px solid var(--line);border-radius:99px;padding:5px 11px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mut)}
+.pill.ok .dot{background:var(--on)}.pill.ok{color:var(--text)}
+.pill.err .dot{background:var(--bad)}.pill.err{color:var(--text)}
+button{font:inherit;color:inherit;cursor:pointer;background:none;border:1px solid var(--line);border-radius:10px;min-height:44px;padding:0 14px}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--wait);outline-offset:2px}
+.icon{width:44px;padding:0;font-size:18px}
+.readings{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--line);border-radius:14px;background:var(--panel);margin-bottom:22px}
+.readings div{padding:14px 12px;border-right:1px solid var(--line)}
+.readings div:last-child{border:0}
+.readings b{display:block;font-size:26px;font-weight:500;letter-spacing:-.02em}
+.readings span{font-size:13px;color:var(--mut)}
+.readings .warn b{color:var(--bad)}
+.banner{display:none;margin:-10px 0 18px;padding:10px 12px;border:1px solid var(--bad);border-radius:10px;font-size:14px;color:var(--bad)}
+.banner.show{display:block}
+ol{list-style:none;padding:0;position:relative}
+ol::before{content:"";position:absolute;left:21px;top:30px;bottom:30px;width:2px;background:var(--line)}
+li{position:relative;display:grid;grid-template-columns:44px 1fr auto;gap:0 14px;align-items:center;margin-bottom:14px;padding:12px 14px 12px 0}
+.num{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font-weight:600;background:var(--panel);border:2px solid var(--line);z-index:1}
+li.on .num{border-color:var(--on);color:var(--on)}
+li.busy .num{border-color:var(--wait);color:var(--wait)}
+.name{font-weight:500;font-size:17px}
+.sub{font-size:13px;color:var(--mut);margin-top:2px}
+.sw{position:relative;width:64px;height:38px;border-radius:99px;background:#2a333b;border:0;padding:0}
+.sw::after{content:"";position:absolute;top:4px;left:4px;width:30px;height:30px;border-radius:50%;background:var(--text);transition:transform .18s}
+li.on .sw{background:var(--on)}li.on .sw::after{transform:translateX(26px);background:#0b1f18}
+li.busy .sw{background:var(--wait)}
+.delay{grid-column:2/4;display:flex;align-items:center;gap:8px;margin-top:10px;font-size:14px;color:var(--mut)}
+.delay button{width:44px;padding:0;font-size:20px}
+.delay output{min-width:52px;text-align:center;color:var(--text);font-size:16px}
+.alloff{width:100%;border-color:var(--bad);color:var(--bad);font-weight:500;margin-top:6px}
+dialog{width:min(440px,94vw);margin:auto;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:18px}
+dialog::backdrop{background:#000a}
+dialog h2{font-size:18px;margin-bottom:12px}
+label{display:block;font-size:13px;color:var(--mut);margin:12px 0 4px}
+input,select{width:100%;min-height:44px;font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:0 12px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.grid label{margin-top:8px}
+.actions{display:flex;gap:10px;margin-top:18px}.actions button{flex:1}
+.primary{background:var(--text);color:var(--bg);border-color:var(--text);font-weight:600}
+.note{font-size:12px;color:var(--mut);margin-top:10px;line-height:1.4}
+@media(prefers-reduced-motion:reduce){.sw::after{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>SeqGuard</h1>
+  <div class="row">
+    <div class="pill" id="status"><span class="dot"></span><span id="statusText">Not set up</span></div>
+    <button class="icon" id="gear" aria-label="Settings">⚙</button>
+  </div>
+</header>
+
+<section class="readings" aria-label="Live readings">
+  <div id="cV"><b id="vV">--</b><span>Volts</span></div>
+  <div><b id="vA">--</b><span>Amps</span></div>
+  <div><b id="vW">--</b><span>Watts</span></div>
+</section>
+<p class="banner" id="banner"></p>
+
+<ol id="outlets"></ol>
+<button class="alloff" id="alloff">Turn all outlets off</button>
+</main>
+
+<dialog id="dlg">
+  <h2>Connection</h2>
+  <label for="token">Blynk auth token</label>
+  <input id="token" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <label for="server">Blynk server</label>
+  <select id="server">
+    <option>blynk.cloud</option><option>sgp1.blynk.cloud</option><option>blr1.blynk.cloud</option>
+    <option>fra1.blynk.cloud</option><option>lon1.blynk.cloud</option><option>ny3.blynk.cloud</option>
+  </select>
+  <label>Virtual pins (match your Blynk datastreams)</label>
+  <div class="grid" id="pinGrid"></div>
+  <div class="grid">
+    <div><label for="vlow">Low volt limit</label><input id="vlow" type="number" inputmode="numeric"></div>
+    <div><label for="vhigh">High volt limit</label><input id="vhigh" type="number" inputmode="numeric"></div>
+  </div>
+  <p class="note">Settings stay on this phone only. Nothing is stored in the repository.</p>
+  <div class="actions"><button id="cancel">Cancel</button><button class="primary" id="save">Save</button></div>
+</dialog>
+
+<script>
+const $=s=>document.querySelector(s);
+const DEF={token:'',server:'blynk.cloud',vlow:200,vhigh:250,
+  pins:{o1:'V0',o2:'V1',o3:'V2',volt:'V3',amp:'V4',watt:'V5',d1:'V6',d2:'V7',d3:'V8'}};
+const LABELS={o1:'Outlet 1',o2:'Outlet 2',o3:'Outlet 3',volt:'Voltage',amp:'Current',watt:'Power',d1:'Delay 1',d2:'Delay 2',d3:'Delay 3'};
+let cfg=loadCfg(), st={on:[0,0,0],delay:[10,20,30]}, lock=[0,0,0], dLock=[0,0,0], timers=[];
+
+function loadCfg(){try{const s=JSON.parse(localStorage.getItem('seqguard')||'{}');return{...DEF,...s,pins:{...DEF.pins,...s.pins}}}catch(e){return JSON.parse(JSON.stringify(DEF))}}
+function saveCfg(){try{localStorage.setItem('seqguard',JSON.stringify(cfg))}catch(e){}}
+
+async function api(path,qs){
+  const r=await fetch(`https://${cfg.server}/external/api/${path}?token=${encodeURIComponent(cfg.token)}${qs?'&'+qs:''}`);
+  const t=await r.text(); if(!r.ok) throw new Error(t||('HTTP '+r.status)); return t;
+}
+const pin=k=>cfg.pins[k];
+const setPin=(k,v)=>api('update',`${pin(k)}=${encodeURIComponent(v)}`);
+
+function setStatus(cls,txt){const s=$('#status');s.className='pill '+cls;$('#statusText').textContent=txt}
+
+async function poll(){
+  if(!cfg.token){setStatus('','Not set up');return}
+  try{
+    const keys=Object.keys(cfg.pins);
+    const [raw,hw]=await Promise.all([
+      api('get',keys.map(k=>pin(k)).join('&')),
+      api('isHardwareConnected')
+    ]);
+    const j=JSON.parse(raw), val={}; for(const k in j) val[k.toLowerCase()]=j[k];
+    const g=k=>val[pin(k).toLowerCase()];
+    const now=Date.now();
+    [0,1,2].forEach(i=>{
+      if(now>lock[i]) st.on[i]=Number(g('o'+(i+1)))?1:0;
+      if(now>dLock[i]&&g('d'+(i+1))!=null&&g('d'+(i+1))!=='') st.delay[i]=Number(g('d'+(i+1)));
+    });
+    st.v=num(g('volt'));st.a=num(g('amp'));st.w=num(g('watt'));
+    const online=hw.trim()==='true';
+    setStatus(online?'ok':'err',online?'Device online':'Device offline');
+  }catch(e){setStatus('err',/token/i.test(e.message)?'Invalid token':'No connection')}
+  render();
+}
+const num=v=>(v==null||v===''||isNaN(v))?null:Number(v);
+
+function render(){
+  const f=(v,d)=>v==null?'--':v.toFixed(d);
+  $('#vV').textContent=f(st.v,0);$('#vA').textContent=f(st.a,2);$('#vW').textContent=f(st.w,0);
+  const bad=st.v!=null&&st.v>20&&(st.v<cfg.vlow||st.v>cfg.vhigh);
+  $('#cV').className=bad?'warn':'';
+  const b=$('#banner');b.className='banner'+(bad?' show':'');
+  b.textContent=bad?`Voltage ${f(st.v,0)} V is outside ${cfg.vlow}–${cfg.vhigh} V. The device should disconnect the outlets.`:'';
+  const ol=$('#outlets');
+  if(!ol.children.length){
+    [0,1,2].forEach(i=>{
+      const li=document.createElement('li');
+      li.innerHTML=`<div class="num">${i+1}</div><div><div class="name">Outlet ${i+1}</div><div class="sub"></div></div>
+      <button class="sw" role="switch" aria-label="Outlet ${i+1}"></button>
+      <div class="delay"><span>Power-on delay</span><button aria-label="Decrease delay">−</button><output></output><button aria-label="Increase delay">+</button></div>`;
+      const [sw,minus,plus]=li.querySelectorAll('button');
+      sw.onclick=()=>toggle(i);
+      minus.onclick=()=>bump(i,-5);plus.onclick=()=>bump(i,5);
+      ol.appendChild(li);
+    });
+  }
+  [...ol.children].forEach((li,i)=>{
+    li.className=st.on[i]?'on':'';
+    li.querySelector('.sw').setAttribute('aria-checked',!!st.on[i]);
+    li.querySelector('.sub').textContent=st.on[i]?'On':'Off';
+    li.querySelector('output').textContent=st.delay[i]+' s';
+  });
+}
+
+async function toggle(i){
+  const nv=st.on[i]?0:1; st.on[i]=nv; lock[i]=Date.now()+4000; render();
+  try{await setPin('o'+(i+1),nv)}catch(e){st.on[i]=nv?0:1;lock[i]=0;setStatus('err','Command failed');render()}
+}
+async function allOff(){
+  for(let i=0;i<3;i++){st.on[i]=0;lock[i]=Date.now()+4000}render();
+  try{await Promise.all([0,1,2].map(i=>setPin('o'+(i+1),0)))}catch(e){setStatus('err','Command failed')}
+}
+function bump(i,d){
+  st.delay[i]=Math.max(0,Math.min(300,st.delay[i]+d)); dLock[i]=Date.now()+5000; render();
+  clearTimeout(timers[i]);
+  timers[i]=setTimeout(()=>setPin('d'+(i+1),st.delay[i]).catch(()=>setStatus('err','Command failed')),600);
+}
+
+/* settings */
+const dlg=$('#dlg');
+function openSettings(){
+  $('#token').value=cfg.token;$('#server').value=cfg.server;$('#vlow').value=cfg.vlow;$('#vhigh').value=cfg.vhigh;
+  $('#pinGrid').innerHTML=Object.keys(cfg.pins).map(k=>`<div><label for="p_${k}">${LABELS[k]}</label><input id="p_${k}" value="${cfg.pins[k]}" autocapitalize="characters"></div>`).join('');
+  dlg.showModal();
+}
+$('#gear').onclick=openSettings;$('#cancel').onclick=()=>dlg.close();
+$('#save').onclick=()=>{
+  cfg.token=$('#token').value.trim();cfg.server=$('#server').value;
+  cfg.vlow=Number($('#vlow').value)||DEF.vlow;cfg.vhigh=Number($('#vhigh').value)||DEF.vhigh;
+  Object.keys(cfg.pins).forEach(k=>{cfg.pins[k]=($('#p_'+k).value.trim().toUpperCase())||DEF.pins[k]});
+  saveCfg();dlg.close();poll();
+};
+$('#alloff').onclick=allOff;
+
+render();poll();setInterval(poll,3000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});
+if(!cfg.token) openSettings();
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
